@@ -33,6 +33,8 @@ class SkillService {
 
     await _db.collection('users').doc(user.uid).update({
       'skillsPosted': FieldValue.increment(1),
+      // Offering a skill makes you a mentor.
+      if (type == 'offering') 'isMentor': true,
     });
   }
 
@@ -41,11 +43,13 @@ class SkillService {
         .collection('skills')
         .orderBy('createdAt', descending: true)
         .snapshots()
-        .map((snapshot) => snapshot.docs.map((doc) {
-      final data = doc.data();
-      data['id'] = doc.id;
-      return data;
-    }).toList());
+        .map(
+          (snapshot) => snapshot.docs.map((doc) {
+            final data = doc.data();
+            data['id'] = doc.id;
+            return data;
+          }).toList(),
+        );
   }
 
   static Future<void> deleteSkill(String skillId) async {

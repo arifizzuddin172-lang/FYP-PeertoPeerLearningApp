@@ -44,6 +44,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   firebase_database: ^11.3.10
+  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:
@@ -73,6 +74,10 @@ flutter_icons:
 flutter:
   assets:
     - assets/images/unikl_logo.jpg
+    - assets/images/unkl.jpg
+    - assets/images/unkll.jpg
+    - assets/images/unikl20.png
+    - assets/images/unikl50.jpg
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in
   # the material Icons class.

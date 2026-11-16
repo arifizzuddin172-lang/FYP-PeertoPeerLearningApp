@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:fyp1/SkillModel.dart';
 import 'package:fyp1/AppTheme.dart';
+import 'package:fyp1/Expressive.dart';
 import 'package:fyp1/SkillDetailScreen.dart';
 
 class SkillCard extends StatelessWidget {
@@ -8,157 +9,213 @@ class SkillCard extends StatelessWidget {
 
   const SkillCard({super.key, required this.skill});
 
-  Color get _avatarColor {
-    final hex = skill.avatarColor.replaceAll('#', '');
-    return Color(int.parse('FF$hex', radix: 16));
-  }
+  bool get _hasActivity =>
+      skill.sessions > 0 || skill.rating > 0 || skill.ratingCount > 0;
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final typeColors = SkillTypeColors.of(context);
     final isOffering = skill.type == 'offering';
 
-    return GestureDetector(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => SkillDetailScreen(skill: skill),
-          ),
-        );
-      },
-      child: Card(
+    final avatar = ShapedAvatar(
+      size: 48,
+      background: AppTheme.parseHex(
+        skill.avatarColor,
+        fallback: scheme.primary,
+      ),
+      initials: skill.avatarInitials,
+    );
+
+    return Card(
+      // Clips the tap ripple to the card's rounded corners.
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => SkillDetailScreen(skill: skill)),
+          );
+        },
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Top Row: Avatar + Name + Badge
+              // Top row: avatar + name + Offering/Seeking badge
               Row(
                 children: [
-                  CircleAvatar(
-                    radius: 22,
-                    backgroundColor: _avatarColor,
-                    child: Text(
-                      skill.avatarInitials,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
+                  skill.id.isEmpty
+                      ? avatar
+                      : Hero(tag: 'skill-avatar-${skill.id}', child: avatar),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           skill.studentName,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14,
-                            color: AppTheme.textDark,
-                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.titleSmall,
                         ),
                         Text(
                           skill.university,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppTheme.textLight,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodySmall!.copyWith(
+                            color: scheme.onSurfaceVariant,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  // Offering / Seeking badge
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: isOffering
-                          ? AppTheme.accentColor.withOpacity(0.12)
-                          : Colors.orange.shade50,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      isOffering ? '✦ Offering' : '⟳ Seeking',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: isOffering ? AppTheme.accentColor : Colors.orange.shade700,
-                      ),
-                    ),
-                  ),
+                  const SizedBox(width: 8),
+                  TypeBadge(isOffering: isOffering, colors: typeColors),
                 ],
               ),
 
-              const SizedBox(height: 12),
+              const SizedBox(height: 16),
 
-              // Skill Title
+              // Skill title
               Text(
                 skill.skillTitle,
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: AppTheme.textDark,
-                ),
-              ),
-
-              const SizedBox(height: 4),
-
-              // Description
-              Text(
-                skill.description,
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: AppTheme.textLight,
-                  height: 1.4,
-                ),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
+                style: text.titleLarge!.copyWith(fontWeight: FontWeight.w800),
               ),
 
-              const SizedBox(height: 12),
+              // Description (hidden when empty)
+              if (skill.description.trim().isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  skill.description,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.bodyMedium!.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    height: 1.4,
+                  ),
+                ),
+              ],
 
-              // Bottom Row: Stars + Sessions + Connect Button
+              const SizedBox(height: 16),
+
+              // Bottom row: rating + sessions, then category
               Row(
                 children: [
-                  // Stars
-                  Row(
-                    children: List.generate(5, (i) {
-                      return Icon(
-                        i < skill.rating ? Icons.star : Icons.star_border,
-                        size: 14,
-                        color: Colors.amber,
-                      );
-                    }),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '${skill.sessions} sessions',
-                    style: const TextStyle(fontSize: 12, color: AppTheme.textLight),
-                  ),
-                  const Spacer(),
-                  // Category tag
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primaryColor.withOpacity(0.08),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      skill.category,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: AppTheme.primaryColor,
-                        fontWeight: FontWeight.w600,
+                  if (_hasActivity) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.star_rounded,
+                            size: 18,
+                            color: Colors.amber,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            skill.ratingCount > 0
+                                ? '${skill.ratingAvg.toStringAsFixed(1)} '
+                                      '(${skill.ratingCount})'
+                                : '${skill.rating}',
+                            style: text.labelLarge,
+                          ),
+                        ],
                       ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${skill.sessions} ${skill.sessions == 1 ? 'session' : 'sessions'}',
+                      style: text.bodySmall!.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ] else
+                    Text(
+                      'No sessions yet',
+                      style: text.bodySmall!.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  const Spacer(),
+                  if (skill.category.isNotEmpty)
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          skill.category,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelMedium!.copyWith(
+                            color: scheme.onSecondaryContainer,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// "Offering" / "Seeking" pill.
+class TypeBadge extends StatelessWidget {
+  final bool isOffering;
+  final SkillTypeColors colors;
+
+  const TypeBadge({super.key, required this.isOffering, required this.colors});
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = isOffering
+        ? colors.onOfferingContainer
+        : colors.onSeekingContainer;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: ShapeDecoration(
+        color: isOffering ? colors.offeringContainer : colors.seekingContainer,
+        shape: const StadiumBorder(),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isOffering ? Icons.auto_awesome : Icons.search,
+            size: 14,
+            color: fg,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            isOffering ? 'Offering' : 'Seeking',
+            style: Theme.of(context).textTheme.labelMedium!.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
       ),
     );
   }

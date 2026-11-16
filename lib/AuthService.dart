@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:fyp1/PrivateInfoService.dart';
 
 class AuthService {
   static final FirebaseAuth _auth = FirebaseAuth.instance;
@@ -56,19 +57,30 @@ class AuthService {
           .join()
           .toUpperCase();
 
-      await _db.collection('users').doc(credential.user!.uid).set({
-        'uid': credential.user!.uid,
+      final uid = credential.user!.uid;
+      final batch = _db.batch();
+      // Email and student ID go in a private document that only the
+      // student and admins can read (see PrivateInfoService).
+      batch.set(
+        PrivateInfoService.ref(uid),
+        PrivateInfo(email: email, studentId: studentId).toMap(),
+      );
+      batch.set(_db.collection('users').doc(uid), {
+        'uid': uid,
         'fullName': fullName,
-        'studentId': studentId,
         'university': university,
         'yearOfStudy': yearOfStudy,
-        'email': email,
         'avatarInitials': initials,
+        // New accounts can browse but not post until an admin verifies them.
+        // The security rules only allow these two values on sign-up.
+        'role': 'student',
+        'status': 'pending',
         'skillsPosted': 0,
         'sessions': 0,
         'connections': 0,
         'createdAt': FieldValue.serverTimestamp(),
       });
+      await batch.commit();
 
       return null; // Success
     } on FirebaseAuthException catch (e) {
@@ -90,6 +102,30 @@ class AuthService {
       return e.message ?? 'Database error during registration.';
     } catch (e) {
       return 'An unexpected error occurred: ${e.toString()}';
+    }
+  }
+
+  /// Sends Firebase's password reset email. Returns null on success,
+  /// otherwise a message to show the user.
+  static Future<String?> sendPasswordReset(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email);
+      return null;
+    } on FirebaseAuthException catch (e) {
+      switch (e.code) {
+        case 'invalid-email':
+          return 'Invalid email address.';
+        case 'user-not-found':
+          return 'No account found with this email.';
+        case 'too-many-requests':
+          return 'Too many attempts. Please wait a moment and try again.';
+        case 'network-request-failed':
+          return 'No internet connection. Please try again.';
+        default:
+          return e.message ?? 'Could not send reset email. Please try again.';
+      }
+    } catch (e) {
+      return 'An unexpected error occurred. Please try again.';
     }
   }
 

@@ -1,0 +1,672 @@
+rules_version = '2';
+
+// Firestore security rules for UniKL Peer Learning.
+//
+// The app has no server code, so these rules are what stop a student from
+// verifying themselves, posting while pending, or acting while suspended.
+//
+// Deploy: Firebase console > Firestore Database > Rules > paste > Publish,
+// or `firebase deploy --only firestore:rules` with the Firebase CLI.
+//
+// Make someone an admin: Firebase console > Firestore > users > {uid} >
+// set field `role` to "admin". The app cannot do this itself.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // The signed-in user's own profile. Denies if it doesn't exist.
+    function myProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Accounts created before verification existed have no status field
+    // and count as verified (same as the app).
+    function myStatus() {
+      return myProfile().get('status', 'verified');
+    }
+
+    function isAdmin() {
+      return signedIn() && myProfile().get('role', 'student') == 'admin';
+    }
+
+    // Not suspended: may update their own data.
+    function isActive() {
+      return signedIn() && myStatus() != 'suspended';
+    }
+
+    // Verified: may create content (skills, requests, posts...).
+    function isVerified() {
+      return signedIn() && myStatus() == 'verified';
+    }
+
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // Fields on a user document the owner may not change themselves:
+    // account status (admins only), mentor rating (reviews only), and the
+    // student ID and email that admins check when verifying an account.
+    function protectedUserFields() {
+      return ['uid', 'role', 'status', 'statusReason',
+              'statusUpdatedAt', 'statusUpdatedBy',
+              'ratingSum', 'ratingCount', 'lastReviewId',
+              'studentId', 'email'];
+    }
+
+    // Function 11: a review being created in this same write, by the
+    // signed-in mentee. `reviewId` comes from the document being updated.
+    function newReview(reviewId) {
+      return !exists(/databases/$(database)/documents/reviews/$(reviewId))
+        && getAfter(/databases/$(database)/documents/reviews/$(reviewId)).data.menteeId == request.auth.uid;
+    }
+
+    function reviewAfter(reviewId) {
+      return getAfter(/databases/$(database)/documents/reviews/$(reviewId)).data;
+    }
+
+    // ---------------------------------------------------------------------
+    // Users
+    // ---------------------------------------------------------------------
+
+    match /users/{uid} {
+      // Any signed-in user can see profiles (names on skills, admin list).
+      allow read: if signedIn();
+
+      // Sign-up: only as a pending student, only your own document.
+      // Email and student ID go in users/{uid}/private/contact instead,
+      // because everyone can read this document.
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role == 'student'
+        && request.resource.data.status == 'pending'
+        && !request.resource.data.keys().hasAny(['email', 'studentId']);
+
+      allow update: if
+        // Your own profile (photo, counters...), but not role or status.
+        (request.auth.uid == uid
+          && isActive()
+          && !changedKeys().hasAny(protectedUserFields()))
+        ||
+        // Admins: change another non-admin's status, nothing else.
+        (isAdmin()
+          && request.auth.uid != uid
+          && resource.data.get('role', 'student') != 'admin'
+          && changedKeys().hasOnly(['status', 'statusReason',
+                                    'statusUpdatedAt', 'statusUpdatedBy'])
+          && request.resource.data.status in ['pending', 'verified', 'suspended'])
+        ||
+        // Function 11: a mentee's review adds exactly its rating to the
+        // mentor's totals, and one completed session.
+        (isActive()
+          && request.auth.uid != uid
+          && changedKeys().hasOnly(['ratingSum', 'ratingCount',
+                                    'sessions', 'lastReviewId'])
+          && newReview(request.resource.data.lastReviewId)
+          && reviewAfter(request.resource.data.lastReviewId).mentorId == uid
+          && request.resource.data.ratingCount
+               == resource.data.get('ratingCount', 0) + 1
+          && request.resource.data.ratingSum
+               == resource.data.get('ratingSum', 0)
+                  + reviewAfter(request.resource.data.lastReviewId).rating
+          && request.resource.data.sessions
+               == resource.data.get('sessions', 0) + 1)
+        ||
+        // Moving an older account's email and student ID off the public
+        // profile: only removes those two fields, and only in the same
+        // write that leaves the private copy in place.
+        (signedIn()
+          && (request.auth.uid == uid || isAdmin())
+          && changedKeys().hasOnly(['email', 'studentId'])
+          && !request.resource.data.keys().hasAny(['email', 'studentId'])
+          && existsAfter(/databases/$(database)/documents/users/$(uid)/private/contact));
+
+      allow delete: if false;
+    }
+
+    // Email and student ID: readable only by the student and admins.
+    // Written once (at sign-up, or when an older account is moved) and
+    // locked after that, like they were on the profile.
+    match /users/{uid}/private/{docId} {
+      function profile() {
+        return /databases/$(database)/documents/users/$(uid);
+      }
+      function info() { return request.resource.data; }
+
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+
+      allow create: if signedIn()
+        && docId == 'contact'
+        && info().keys().hasOnly(['email', 'studentId'])
+        && info().email is string
+        && info().studentId is string
+        && info().studentId.size() <= 30
+        && (
+          // The student: email must be their login email, and the student
+          // ID must match the old profile value if there was one.
+          (request.auth.uid == uid
+            && info().email.lower() == request.auth.token.email.lower()
+            && (!exists(profile())
+                || get(profile()).data.get('studentId', info().studentId)
+                     == info().studentId))
+          ||
+          // An admin moving an account: an exact copy of the profile values.
+          (isAdmin()
+            && request.auth.uid != uid
+            && info().email == get(profile()).data.get('email', '')
+            && info().studentId == get(profile()).data.get('studentId', ''))
+        );
+
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Learning goals (function 16): private to their owner
+    // ---------------------------------------------------------------------
+
+    match /users/{uid}/goals/{goalId} {
+      function validGoal() {
+        let d = request.resource.data;
+        return d.title is string
+          && d.title.size() >= 3 && d.title.size() <= 100
+          && d.description is string && d.description.size() <= 500
+          && d.milestones is list
+          && d.milestones.size() >= 1 && d.milestones.size() <= 20
+          && d.status in ['active', 'completed'];
+      }
+
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if isActive()
+        && request.auth.uid == uid
+        && validGoal();
+    }
+
+    // ---------------------------------------------------------------------
+    // Skills (Explore)
+    // ---------------------------------------------------------------------
+
+    match /skills/{skillId} {
+      allow read: if signedIn();
+
+      allow create: if isVerified()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.get('ratingCount', 0) == 0
+        && request.resource.data.get('ratingSum', 0) == 0;
+
+      // Owner edits their post, but not its rating or session count.
+      allow update: if isActive()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && !changedKeys().hasAny(['rating', 'ratingSum', 'ratingCount',
+                                  'sessions', 'lastReviewId']);
+
+      // Function 11: a mentee's review of a session for this skill adds
+      // exactly its rating, and one session.
+      allow update: if isActive()
+        && changedKeys().hasOnly(['rating', 'ratingSum', 'ratingCount',
+                                  'sessions', 'lastReviewId'])
+        && newReview(request.resource.data.lastReviewId)
+        && reviewAfter(request.resource.data.lastReviewId).skillId == skillId
+        && request.resource.data.ratingCount
+             == resource.data.get('ratingCount', 0) + 1
+        && request.resource.data.ratingSum
+             == resource.data.get('ratingSum', 0)
+                + reviewAfter(request.resource.data.lastReviewId).rating
+        && request.resource.data.sessions
+             == resource.data.get('sessions', 0) + 1
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 0
+        && request.resource.data.rating <= 5;
+
+      // Owner, or an admin (moderation).
+      allow delete: if (isActive() && resource.data.userId == request.auth.uid)
+        || isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Mentor availability (function 7)
+    // ---------------------------------------------------------------------
+
+    match /availability/{slotId} {
+      // Mentees need to see mentors' open slots to request them.
+      allow read: if signedIn();
+
+      // Verified users add their own open, future slots.
+      allow create: if isVerified()
+        && request.resource.data.mentorId == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.start is timestamp
+        && request.resource.data.end is timestamp
+        && request.resource.data.start > request.time
+        && request.resource.data.end > request.resource.data.start
+        && request.resource.data.mode in ['online', 'in_person'];
+
+      // The mentor can edit their own slot, but not hand it to someone else.
+      allow update: if isActive()
+        && resource.data.mentorId == request.auth.uid
+        && request.resource.data.mentorId == resource.data.mentorId;
+
+      // Function 10: when a mentee cancels their booked session, they may
+      // reopen its slot, but only in the same write that cancels it.
+      allow update: if isActive()
+        && resource.data.status == 'booked'
+        && request.resource.data.status == 'open'
+        && changedKeys().hasOnly(['status', 'bookedSessionId'])
+        && getAfter(/databases/$(database)/documents/sessions/$(resource.data.bookedSessionId)).data.menteeId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/sessions/$(resource.data.bookedSessionId)).data.status == 'cancelled';
+
+      // Only open slots can be deleted; booked ones are cancelled via the
+      // session instead.
+      allow delete: if isActive()
+        && resource.data.mentorId == request.auth.uid
+        && resource.data.status == 'open';
+    }
+
+    // ---------------------------------------------------------------------
+    // Sessions: requests and bookings (functions 8–11)
+    // ---------------------------------------------------------------------
+
+    match /sessions/{sessionId} {
+      function slot() {
+        return get(/databases/$(database)/documents/availability/$(request.resource.data.slotId)).data;
+      }
+
+      // Only the mentor and mentee can see a session. Written as two
+      // checks (not `in participants`) so queries on menteeId / mentorId
+      // are allowed.
+      allow read: if signedIn()
+        && (resource.data.menteeId == request.auth.uid
+            || resource.data.mentorId == request.auth.uid);
+
+      // Mentee requests an open slot. The id is {slotId}_{menteeId}, so the
+      // same mentee can't request the same slot twice. Mentor, time and
+      // place must match the real slot.
+      function validRequest() {
+        return isVerified()
+          && request.resource.data.menteeId == request.auth.uid
+          && request.resource.data.mentorId != request.auth.uid
+          && sessionId == request.resource.data.slotId + '_' + request.auth.uid
+          && request.resource.data.status == 'pending'
+          && slot().status == 'open'
+          && slot().mentorId == request.resource.data.mentorId
+          && slot().start == request.resource.data.start
+          && slot().end == request.resource.data.end
+          && request.resource.data.start > request.time
+          && request.resource.data.note is string
+          && request.resource.data.note.size() <= 500;
+      }
+
+      allow create: if validRequest();
+
+      // A mentee who withdrew their own request may request the same time
+      // again (the old cancelled request is replaced). Requests the mentor
+      // declined or cancelled can't be reopened this way.
+      allow update: if validRequest()
+        && resource.data.menteeId == request.auth.uid
+        && resource.data.status == 'cancelled'
+        && resource.data.cancelledBy == request.auth.uid;
+
+      // Function 9: the mentor accepts or declines a pending request.
+      // Only the status and response fields may change.
+      allow update: if isActive()
+        && resource.data.mentorId == request.auth.uid
+        && resource.data.status == 'pending'
+        && request.resource.data.status in ['accepted', 'rejected']
+        && changedKeys().hasOnly(['status', 'responseNote',
+                                  'respondedAt', 'updatedAt']);
+
+      // Function 10: cancel before the session starts.
+      // - Mentee: withdraw a pending request, or cancel an accepted session.
+      // - Mentor: cancel an accepted session.
+      allow update: if isActive()
+        && resource.data.start > request.time
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.cancelledBy == request.auth.uid
+        && changedKeys().hasOnly(['status', 'cancelledBy', 'cancelReason',
+                                  'cancelledAt', 'updatedAt'])
+        && ((resource.data.menteeId == request.auth.uid
+              && resource.data.status in ['pending', 'accepted'])
+            || (resource.data.mentorId == request.auth.uid
+              && resource.data.status == 'accepted'));
+
+      // Function 11: the mentee marks a finished session as rated, in the
+      // same write that creates its review.
+      allow update: if isActive()
+        && resource.data.menteeId == request.auth.uid
+        && resource.data.status == 'accepted'
+        && resource.data.end < request.time
+        && resource.data.get('reviewed', false) == false
+        && changedKeys().hasOnly(['reviewed', 'rating', 'updatedAt'])
+        && request.resource.data.reviewed == true
+        && newReview(sessionId)
+        && reviewAfter(sessionId).rating == request.resource.data.rating;
+    }
+
+    // ---------------------------------------------------------------------
+    // Reviews (function 11)
+    // ---------------------------------------------------------------------
+
+    match /reviews/{reviewId} {
+      // The review's id is its session's id: one review per session.
+      function session() {
+        return get(/databases/$(database)/documents/sessions/$(reviewId)).data;
+      }
+
+      // Reviews are public to signed-in users (shown on skill posts).
+      allow read: if signedIn();
+
+      // Only the mentee of a finished, accepted session can review it.
+      allow create: if isActive()
+        && request.resource.data.menteeId == request.auth.uid
+        && session().menteeId == request.auth.uid
+        && session().mentorId == request.resource.data.mentorId
+        && session().skillId == request.resource.data.skillId
+        && session().status == 'accepted'
+        && session().end < request.time
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.comment is string
+        && request.resource.data.comment.size() <= 500;
+
+      // Reviews can't be edited. Admins can remove one (moderation).
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Learning materials (functions 12, 13, 17)
+    // ---------------------------------------------------------------------
+
+    match /materials/{materialId} {
+      // Title, kind and content checks shared by create and update.
+      // Notes carry text in `body`; every other kind carries an http(s)
+      // link in `url` (files are shared as links on the free plan).
+      function validMaterial() {
+        let d = request.resource.data;
+        return d.title is string
+          && d.title.size() >= 3 && d.title.size() <= 100
+          && d.description is string && d.description.size() <= 1000
+          && d.subject is string && d.subject.size() <= 50
+          && d.kind in ['note', 'slides', 'document', 'video', 'link']
+          && (d.kind == 'note'
+                ? (d.body is string && d.body.size() >= 1
+                   && d.body.size() <= 10000)
+                : (d.url is string && d.url.size() <= 2000
+                   && d.url.matches('(?i)^https?://\\S+$')));
+      }
+
+      // Everyone signed in sees visible materials; owners and admins also
+      // see hidden ones (moderation, function 17).
+      allow read: if signedIn()
+        && (resource.data.status == 'visible'
+            || resource.data.ownerId == request.auth.uid
+            || isAdmin());
+
+      allow create: if isVerified()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'visible'
+        && validMaterial();
+
+      // The owner edits their material, but can't change who owns it or
+      // un-hide something an admin hid.
+      allow update: if isActive()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.status == resource.data.status
+        && validMaterial();
+
+      // Function 17: admins hide or restore a material.
+      allow update: if isAdmin()
+        && changedKeys().hasOnly(['status', 'moderatedAt', 'moderatedBy'])
+        && request.resource.data.status in ['visible', 'hidden'];
+
+      allow delete: if (isActive() && resource.data.ownerId == request.auth.uid)
+        || isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Discussion forum (functions 14, 17)
+    // ---------------------------------------------------------------------
+
+    match /threads/{threadId} {
+      // Visible threads for everyone signed in; authors and admins also
+      // see hidden ones (moderation, function 17).
+      allow read: if signedIn()
+        && (resource.data.status == 'visible'
+            || resource.data.authorId == request.auth.uid
+            || isAdmin());
+
+      allow create: if isVerified()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.status == 'visible'
+        && request.resource.data.replyCount == 0
+        && request.resource.data.participantIds == [request.auth.uid]
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 5
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.body is string
+        && request.resource.data.body.size() >= 1
+        && request.resource.data.body.size() <= 5000;
+
+      // A reply (created in the same write, by this user) adds one to the
+      // count and may add the replier to the participants. Nothing else.
+      allow update: if isVerified()
+        && changedKeys().hasOnly(['replyCount', 'lastReplyAt',
+                                  'lastReplyId', 'participantIds'])
+        && request.resource.data.replyCount == resource.data.replyCount + 1
+        && request.resource.data.participantIds.hasAll(resource.data.participantIds)
+        && request.resource.data.participantIds.size()
+             <= resource.data.participantIds.size() + 1
+        && !exists(/databases/$(database)/documents/threads/$(threadId)/replies/$(request.resource.data.lastReplyId))
+        && getAfter(/databases/$(database)/documents/threads/$(threadId)/replies/$(request.resource.data.lastReplyId)).data.authorId == request.auth.uid;
+
+      // The author, or an admin (moderation).
+      allow delete: if (isActive() && resource.data.authorId == request.auth.uid)
+        || isAdmin();
+
+      match /replies/{replyId} {
+        allow read: if signedIn();
+
+        allow create: if isVerified()
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.status == 'visible'
+          && request.resource.data.body is string
+          && request.resource.data.body.size() >= 1
+          && request.resource.data.body.size() <= 2000;
+
+        // Function 17: admins hide or restore a reply.
+        allow update: if isAdmin()
+          && changedKeys().hasOnly(['status', 'moderatedAt', 'moderatedBy'])
+          && request.resource.data.status in ['visible', 'hidden'];
+
+        // Replies can't be edited. Admins remove them (function 17).
+        allow delete: if isAdmin();
+      }
+
+      // Function 17: admins hide or restore a thread, and adjust the reply
+      // count when they hide, restore or delete one of its replies.
+      allow update: if isAdmin()
+        && changedKeys().hasOnly(['status', 'replyCount',
+                                  'moderatedAt', 'moderatedBy'])
+        && request.resource.data.status in ['visible', 'hidden'];
+    }
+
+    // ---------------------------------------------------------------------
+    // Content reports (function 17)
+    // ---------------------------------------------------------------------
+
+    match /reports/{reportId} {
+      // The id is {type}_{contentId}_{reporterId}: one report per person per
+      // item. Reporters can check their own; admins see all.
+      allow read: if isAdmin()
+        || (signedIn() && reportId.matches('.*_' + request.auth.uid + '$'));
+
+      allow create: if isActive()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.ownerId != request.auth.uid
+        && reportId == request.resource.data.type + '_'
+             + request.resource.data.contentId + '_' + request.auth.uid
+        && request.resource.data.type in ['skill', 'material', 'thread', 'reply']
+        && request.resource.data.reason in ['spam', 'inappropriate',
+                                            'harassment', 'wrong_info', 'other']
+        && request.resource.data.details is string
+        && request.resource.data.details.size() <= 500
+        && request.resource.data.status == 'open';
+
+      // Admins resolve reports (hide / delete / dismiss / restore).
+      allow update, delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Study groups (function 15)
+    // ---------------------------------------------------------------------
+
+    match /groups/{groupId} {
+      function group() {
+        return get(/databases/$(database)/documents/groups/$(groupId)).data;
+      }
+
+      function oldMembers() { return resource.data.memberIds; }
+      function newMembers() { return request.resource.data.memberIds; }
+      function onlyMembersChange() {
+        return changedKeys().hasOnly(['memberIds']);
+      }
+
+      // The one person the owner is adding had asked to join.
+      function addedHadRequest() {
+        let added = newMembers().removeAll(oldMembers());
+        return added.size() == 1
+          && exists(/databases/$(database)/documents/groups/$(groupId)/joinRequests/$(added[0]));
+      }
+
+      // Groups are listed for everyone (private ones too, so students can
+      // ask to join). Private discussions are protected below.
+      allow read: if signedIn();
+
+      allow create: if isVerified()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.memberIds == [request.auth.uid]
+        && request.resource.data.status == 'visible'
+        && request.resource.data.visibility in ['public', 'private']
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 3
+        && request.resource.data.name.size() <= 60
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 500;
+
+      allow update: if
+        // Join a public group yourself (max 50 members).
+        (isVerified()
+          && resource.data.visibility == 'public'
+          && onlyMembersChange()
+          && !(request.auth.uid in oldMembers())
+          && newMembers().hasAll(oldMembers())
+          && newMembers().size() == oldMembers().size() + 1
+          && request.auth.uid in newMembers()
+          && newMembers().size() <= 50)
+        ||
+        // Leave a group (not the owner).
+        (isActive()
+          && request.auth.uid != resource.data.ownerId
+          && onlyMembersChange()
+          && request.auth.uid in oldMembers()
+          && oldMembers().hasAll(newMembers())
+          && newMembers().size() == oldMembers().size() - 1
+          && !(request.auth.uid in newMembers()))
+        ||
+        // Owner: remove one member, or add one person who asked to join.
+        (isActive()
+          && resource.data.ownerId == request.auth.uid
+          && onlyMembersChange()
+          && request.auth.uid in newMembers()
+          && newMembers().size() <= 50
+          && ((oldMembers().hasAll(newMembers())
+                && newMembers().size() == oldMembers().size() - 1)
+              || (newMembers().hasAll(oldMembers())
+                && newMembers().size() == oldMembers().size() + 1
+                && addedHadRequest())));
+
+      allow delete: if (isActive() && resource.data.ownerId == request.auth.uid)
+        || isAdmin();
+
+      // Requests to join a private group. The id is the requester's uid.
+      match /joinRequests/{userId} {
+        allow read: if signedIn()
+          && (request.auth.uid == userId
+              || group().ownerId == request.auth.uid);
+
+        allow create: if isVerified()
+          && request.auth.uid == userId
+          && request.resource.data.userId == userId
+          && group().visibility == 'private'
+          && !(request.auth.uid in group().memberIds)
+          && request.resource.data.message is string
+          && request.resource.data.message.size() <= 300;
+
+        // The requester cancels, or the owner approves / declines.
+        allow delete: if signedIn()
+          && (request.auth.uid == userId
+              || group().ownerId == request.auth.uid);
+      }
+
+      // Members-only discussion.
+      match /posts/{postId} {
+        allow read: if signedIn() && request.auth.uid in group().memberIds;
+
+        allow create: if isVerified()
+          && request.auth.uid in group().memberIds
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.body is string
+          && request.resource.data.body.size() >= 1
+          && request.resource.data.body.size() <= 2000;
+
+        // The author, the group owner, or an admin.
+        allow delete: if signedIn()
+          && (resource.data.authorId == request.auth.uid
+              || group().ownerId == request.auth.uid
+              || isAdmin());
+      }
+    }
+
+    // ---------------------------------------------------------------------
+    // Connections (older feature, kept so existing data stays readable)
+    // ---------------------------------------------------------------------
+
+    match /connections/{id} {
+      allow read: if signedIn()
+        && (resource.data.fromUserId == request.auth.uid
+            || resource.data.toUserId == request.auth.uid);
+      allow create: if isVerified()
+        && request.resource.data.fromUserId == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------------------
+    // Notifications (in-app)
+    // ---------------------------------------------------------------------
+
+    match /notifications/{id} {
+      // Only the recipient can see or delete their notifications.
+      allow read, delete: if signedIn()
+        && resource.data.userId == request.auth.uid;
+
+      // The recipient can only mark them read.
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && changedKeys().hasOnly(['read']);
+
+      // Any active user can notify someone, signed as themselves.
+      allow create: if isActive()
+        && request.resource.data.fromUserId == request.auth.uid
+        && request.resource.data.read == false;
+    }
+
+    // Anything not listed above is denied.
+  }
+}

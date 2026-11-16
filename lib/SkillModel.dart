@@ -1,5 +1,8 @@
 class SkillModel {
   final String id;
+
+  /// uid of the student who posted it (the mentor for 'offering' posts).
+  final String userId;
   final String studentName;
   final String university;
   final String avatarInitials;
@@ -11,8 +14,17 @@ class SkillModel {
   final int rating;
   final int sessions;
 
+  /// Reviews for this skill (function 11). [rating] is the rounded average.
+  final int ratingCount;
+  final double ratingSum;
+
+  /// Average rating, e.g. 4.5. Falls back to [rating] for older posts.
+  double get ratingAvg =>
+      ratingCount > 0 ? ratingSum / ratingCount : rating.toDouble();
+
   const SkillModel({
     required this.id,
+    this.userId = '',
     required this.studentName,
     required this.university,
     required this.avatarInitials,
@@ -23,7 +35,28 @@ class SkillModel {
     required this.type,
     required this.rating,
     required this.sessions,
+    this.ratingCount = 0,
+    this.ratingSum = 0,
   });
+
+  /// From a `skills` document's data, plus its id.
+  factory SkillModel.fromMap(String id, Map<String, dynamic> data) =>
+      SkillModel(
+        id: id,
+        userId: data['userId'] as String? ?? '',
+        studentName: data['studentName'] as String? ?? '',
+        university: data['university'] as String? ?? '',
+        avatarInitials: data['avatarInitials'] as String? ?? 'ME',
+        avatarColor: data['avatarColor'] as String? ?? '#4F46E5',
+        skillTitle: data['skillTitle'] as String? ?? '',
+        description: data['description'] as String? ?? '',
+        category: data['category'] as String? ?? '',
+        type: data['type'] as String? ?? 'offering',
+        rating: (data['rating'] as num?)?.toInt() ?? 0,
+        sessions: (data['sessions'] as num?)?.toInt() ?? 0,
+        ratingCount: (data['ratingCount'] as num?)?.toInt() ?? 0,
+        ratingSum: (data['ratingSum'] as num?)?.toDouble() ?? 0,
+      );
 }
 
 // Sample data
@@ -35,7 +68,8 @@ final List<SkillModel> sampleSkills = [
     avatarInitials: 'AR',
     avatarColor: '#7C3AED',
     skillTitle: 'Python Programming',
-    description: 'I can help you with Python basics, data structures, and intro to data science. Great for beginners!',
+    description:
+        'I can help you with Python basics, data structures, and intro to data science. Great for beginners!',
     category: 'Programming',
     type: 'offering',
     rating: 5,
@@ -49,7 +83,8 @@ final List<SkillModel> sampleSkills = [
     avatarInitials: 'HA',
     avatarColor: '#D97706',
     skillTitle: 'Cybersecurity',
-    description: 'Teaching principle of cybersecurity and important of cybersecurity awareness.',
+    description:
+        'Teaching principle of cybersecurity and important of cybersecurity awareness.',
     category: 'Cybersecurity',
     type: 'offering',
     rating: 4,
@@ -75,7 +110,8 @@ final List<SkillModel> sampleSkills = [
     avatarInitials: 'DY',
     avatarColor: '#BE185D',
     skillTitle: 'Graphic design',
-    description: 'Show how to make graphic design with the right tools and to find creativity idea.',
+    description:
+        'Show how to make graphic design with the right tools and to find creativity idea.',
     category: 'Multimedia',
     type: 'offering',
     rating: 5,
@@ -83,15 +119,5 @@ final List<SkillModel> sampleSkills = [
   ),
 ];
 
-const List<String> skillCategories = [
-  'All',
-  'Graphic design',
-  'Java',
-  'Cybersecurity',
-  'Networking',
-  'C++',
-  'Python',
-  'C#',
-  'Programming',
-  'Animation',
-];
+// The category list lives in SkillCategory.dart (`skillCategories`) so the
+// Post Skill screen and the Explore filter always use the same names.

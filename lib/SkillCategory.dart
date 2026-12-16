@@ -126,6 +126,30 @@ class _PostSkillScreenState extends State<PostSkillScreen> {
     final typeColors = SkillTypeColors.of(context);
     final isOffering = _selectedType == 'offering';
 
+    // Admins only view skills.
+    if (UserScope.of(context).isAdmin) {
+      return const Scaffold(
+        body: CustomScrollView(
+          slivers: [
+            SliverAppBar.large(
+              title: Text('Post a skill'),
+              expandedHeight: 152,
+            ),
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: StateMessage(
+                icon: Icons.admin_panel_settings_outlined,
+                title: 'Admins can only view skills',
+                message:
+                    'Skill posts are for students. As an admin you can browse '
+                    'and moderate them.',
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     // Pending accounts can browse but not post until an admin verifies them.
     if (!UserScope.of(context).canContribute) {
       return const Scaffold(

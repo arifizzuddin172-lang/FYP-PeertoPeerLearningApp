@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:fyp1/AppTheme.dart';
+import 'package:fyp1/AdminTools.dart';
 import 'package:fyp1/Expressive.dart';
 import 'package:fyp1/HubScreen.dart' show materialKindColors;
 import 'package:fyp1/MaterialFormScreen.dart';
@@ -83,6 +84,58 @@ class _MaterialDetailScreenState extends State<MaterialDetailScreen> {
     if (error == null) Navigator.pop(context);
   }
 
+  // --- Admin moderation ------------------------------------------------------
+
+  Future<void> _hide(LearningMaterial m) async {
+    final reason = await askAdminReason(
+      context,
+      icon: Icons.visibility_off_outlined,
+      title: 'Hide this material?',
+      message:
+          'Students will no longer see it. ${m.ownerName} is notified '
+          'with your reason. You can restore it later.',
+      action: 'Hide',
+    );
+    if (reason == null || !mounted) return;
+    final error = await MaterialService.setHidden(
+      m,
+      hide: true,
+      reason: reason,
+    );
+    if (!mounted) return;
+    _show(error ?? 'Material hidden');
+  }
+
+  Future<void> _restore(LearningMaterial m) async {
+    final ok = await confirmAdmin(
+      context,
+      title: 'Restore this material?',
+      message: 'It will be visible to every student again.',
+      action: 'Restore',
+    );
+    if (!ok || !mounted) return;
+    final error = await MaterialService.setHidden(m, hide: false);
+    if (!mounted) return;
+    _show(error ?? 'Material restored');
+  }
+
+  Future<void> _adminDelete(LearningMaterial m) async {
+    final reason = await askAdminReason(
+      context,
+      icon: Icons.delete_outline,
+      title: 'Delete this material?',
+      message:
+          '"${m.title}" is removed for good. ${m.ownerName} is notified '
+          'with your reason.',
+      action: 'Delete',
+    );
+    if (reason == null || !mounted) return;
+    final error = await MaterialService.adminDelete(m, reason);
+    if (!mounted) return;
+    _show(error ?? 'Material deleted');
+    if (error == null) Navigator.pop(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<LearningMaterial?>(
@@ -125,6 +178,7 @@ class _MaterialDetailScreenState extends State<MaterialDetailScreen> {
     final text = Theme.of(context).textTheme;
     final colors = materialKindColors(scheme, m.kind);
     final mine = m.ownerId == UserScope.of(context).uid;
+    final admin = UserScope.of(context).isAdmin;
     final edited =
         m.updatedAt != null &&
         m.createdAt != null &&
@@ -134,7 +188,27 @@ class _MaterialDetailScreenState extends State<MaterialDetailScreen> {
       appBar: AppBar(
         title: Text(MaterialKind.label(m.kind)),
         actions: [
-          if (mine) ...[
+          if (admin) ...[
+            if (m.isHidden)
+              TextButton.icon(
+                onPressed: () => _restore(m),
+                icon: const Icon(Icons.visibility_outlined),
+                label: const Text('Restore'),
+              )
+            else
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: scheme.error),
+                onPressed: () => _hide(m),
+                icon: const Icon(Icons.visibility_off_outlined),
+                label: const Text('Hide'),
+              ),
+            IconButton(
+              tooltip: 'Delete',
+              color: scheme.error,
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () => _adminDelete(m),
+            ),
+          ] else if (mine) ...[
             IconButton(
               tooltip: 'Edit',
               icon: const Icon(Icons.edit_outlined),
@@ -167,6 +241,26 @@ class _MaterialDetailScreenState extends State<MaterialDetailScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (m.isHidden) ...[
+              AdminNotice(
+                icon: Icons.visibility_off_rounded,
+                danger: true,
+                text: [
+                  'Hidden by an admin. Students can\'t see this material.',
+                  if (m.moderationReason.isNotEmpty)
+                    'Reason: ${m.moderationReason}',
+                ].join('\n'),
+              ),
+              const SizedBox(height: 12),
+            ] else if (admin) ...[
+              const AdminNotice(
+                icon: Icons.admin_panel_settings_outlined,
+                text:
+                    'Admin view: you can hide or delete this material, but '
+                    'not edit it.',
+              ),
+              const SizedBox(height: 12),
+            ],
             // Hero card in the kind's colour.
             Container(
               padding: const EdgeInsets.all(24),

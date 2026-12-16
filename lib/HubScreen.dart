@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:fyp1/AppTheme.dart';
+import 'package:fyp1/AdminTools.dart';
 import 'package:fyp1/CategoryChip.dart';
 import 'package:fyp1/Expressive.dart';
 import 'package:fyp1/MaterialDetailScreen.dart';
@@ -96,7 +97,20 @@ class _MaterialsTabState extends State<MaterialsTab> {
   static const _all = 'All';
 
   final _searchController = TextEditingController();
-  late Stream<List<LearningMaterial>> _materials = MaterialService.visible();
+  Stream<List<LearningMaterial>>? _materials;
+  bool _admin = false;
+  bool _hiddenOnly = false;
+
+  // Admins see every material, hidden ones included, so they can manage them.
+  Stream<List<LearningMaterial>> _load() =>
+      _admin ? MaterialService.all() : MaterialService.visible();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _admin = UserScope.of(context).isAdmin;
+    _materials ??= _load();
+  }
 
   String _query = '';
   String? _kind; // null = every type
@@ -109,13 +123,14 @@ class _MaterialsTabState extends State<MaterialsTab> {
     super.dispose();
   }
 
-  void _retry() => setState(() => _materials = MaterialService.visible());
+  void _retry() => setState(() => _materials = _load());
 
   bool get _hasFilters =>
       _query.trim().isNotEmpty ||
       _kind != null ||
       _subject != _all ||
-      _mineOnly;
+      _mineOnly ||
+      _hiddenOnly;
 
   void _clearFilters() {
     _searchController.clear();
@@ -124,6 +139,7 @@ class _MaterialsTabState extends State<MaterialsTab> {
       _kind = null;
       _subject = _all;
       _mineOnly = false;
+      _hiddenOnly = false;
     });
   }
 
@@ -134,6 +150,7 @@ class _MaterialsTabState extends State<MaterialsTab> {
       if (_kind != null && m.kind != _kind) return false;
       if (_subject != _all && m.subject != _subject) return false;
       if (_mineOnly && m.ownerId != uid) return false;
+      if (_hiddenOnly && !m.isHidden) return false;
       if (q.isEmpty) return true;
       return m.title.toLowerCase().contains(q) ||
           m.description.toLowerCase().contains(q) ||
@@ -155,12 +172,15 @@ class _MaterialsTabState extends State<MaterialsTab> {
     final uid = UserScope.of(context).uid;
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'fab-materials',
-        onPressed: _share,
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('Share material'),
-      ),
+      // Admins view and moderate; they don't share materials.
+      floatingActionButton: _admin
+          ? null
+          : FloatingActionButton.extended(
+              heroTag: 'fab-materials',
+              onPressed: _share,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Share material'),
+            ),
       body: StreamBuilder<List<LearningMaterial>>(
         stream: _materials,
         builder: (context, snapshot) {
@@ -323,11 +343,18 @@ class _MaterialsTabState extends State<MaterialsTab> {
         isSelected: _kind == k,
         onTap: () => setState(() => _kind = _kind == k ? null : k),
       ),
-    CategoryChip(
-      label: 'Shared by me',
-      isSelected: _mineOnly,
-      onTap: () => setState(() => _mineOnly = !_mineOnly),
-    ),
+    if (_admin)
+      CategoryChip(
+        label: 'Hidden',
+        isSelected: _hiddenOnly,
+        onTap: () => setState(() => _hiddenOnly = !_hiddenOnly),
+      )
+    else
+      CategoryChip(
+        label: 'Shared by me',
+        isSelected: _mineOnly,
+        onTap: () => setState(() => _mineOnly = !_mineOnly),
+      ),
   ]);
 
   Widget _subjectBar() => _chipBar([
@@ -442,6 +469,10 @@ class MaterialCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (m.isHidden) ...[
+                    const HiddenTag(),
+                    const SizedBox(width: 4),
+                  ],
                   if (mine)
                     PopupMenuButton<String>(
                       tooltip: 'More',

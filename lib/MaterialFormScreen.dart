@@ -97,6 +97,26 @@ class _MaterialFormScreenState extends State<MaterialFormScreen> {
     final me = UserScope.of(context);
     final title = _editing ? 'Edit material' : 'Share material';
 
+    if (me.isAdmin) {
+      return Scaffold(
+        body: CustomScrollView(
+          slivers: [
+            SliverAppBar.large(title: Text(title)),
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: StateMessage(
+                icon: Icons.admin_panel_settings_outlined,
+                title: 'Admins can only manage materials',
+                message:
+                    'You can view every material, and hide or remove '
+                    'inappropriate ones, but not share your own.',
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     if (!me.canContribute) {
       return Scaffold(
         body: CustomScrollView(

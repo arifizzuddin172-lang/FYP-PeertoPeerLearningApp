@@ -11,6 +11,14 @@ class GroupVisibility {
   static const private = 'private';
 }
 
+/// Whether students can see and use a group.
+class GroupStatus {
+  static const visible = 'visible';
+
+  /// Closed by an admin: hidden from the list, no joining or new messages.
+  static const closed = 'closed';
+}
+
 /// A study group, from the `groups` collection.
 class StudyGroup {
   final String id;
@@ -23,6 +31,10 @@ class StudyGroup {
   final List<String> memberIds;
   final DateTime? createdAt;
 
+  /// visible, or closed by an admin.
+  final String status;
+  final String closedReason;
+
   const StudyGroup({
     required this.id,
     required this.name,
@@ -33,12 +45,15 @@ class StudyGroup {
     required this.ownerName,
     required this.memberIds,
     this.createdAt,
+    this.status = GroupStatus.visible,
+    this.closedReason = '',
   });
 
   bool get isPrivate => visibility == GroupVisibility.private;
   int get memberCount => memberIds.length;
   bool isMember(String uid) => memberIds.contains(uid);
   bool get isFull => memberIds.length >= GroupService.maxMembers;
+  bool get isClosed => status == GroupStatus.closed;
 
   factory StudyGroup.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? const {};
@@ -52,6 +67,8 @@ class StudyGroup {
       ownerName: d['ownerName'] as String? ?? '',
       memberIds: List<String>.from(d['memberIds'] ?? const []),
       createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
+      status: d['status'] as String? ?? GroupStatus.visible,
+      closedReason: d['closedReason'] as String? ?? '',
     );
   }
 }
@@ -133,6 +150,19 @@ class GroupService {
   /// All groups, newest first (sorted on the phone, no composite index).
   static Stream<List<StudyGroup>> groups() {
     return _col.where('status', isEqualTo: 'visible').snapshots().map((snap) {
+      final list = snap.docs.map(StudyGroup.fromDoc).toList()
+        ..sort(
+          (a, b) => (b.createdAt ?? DateTime.now()).compareTo(
+            a.createdAt ?? DateTime.now(),
+          ),
+        );
+      return list;
+    });
+  }
+
+  /// Admins: every group, open and closed, newest first.
+  static Stream<List<StudyGroup>> allGroups() {
+    return _col.snapshots().map((snap) {
       final list = snap.docs.map(StudyGroup.fromDoc).toList()
         ..sort(
           (a, b) => (b.createdAt ?? DateTime.now()).compareTo(
@@ -370,6 +400,92 @@ class GroupService {
       await _col.doc(g.id).update({
         'memberIds': FieldValue.arrayRemove([userId]),
       });
+      return null;
+    } on FirebaseException catch (e) {
+      return _error(e, 'Could not remove the member.');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Admin management (admins can't join groups, only oversee them)
+  // ---------------------------------------------------------------------------
+
+  /// Admin closes an inappropriate group. It disappears from the list,
+  /// nobody can join or post, and every member is told why.
+  static Future<String?> close(StudyGroup g, String reason) async {
+    final uid = _uid;
+    if (uid == null) return 'You are not signed in.';
+    try {
+      final batch = _db.batch();
+      batch.update(_col.doc(g.id), {
+        'status': GroupStatus.closed,
+        'closedReason': reason.trim(),
+        'closedAt': FieldValue.serverTimestamp(),
+        'closedBy': uid,
+      });
+      for (final member in g.memberIds) {
+        NotificationService.addTo(
+          batch,
+          userId: member,
+          type: NotificationType.groupClosed,
+          title: '${g.name} was closed by an admin',
+          body: reason.trim().isEmpty
+              ? 'It broke the platform rules.'
+              : reason.trim(),
+          refId: g.id,
+        );
+      }
+      await batch.commit();
+      return null;
+    } on FirebaseException catch (e) {
+      return _error(e, 'Could not close the group.');
+    }
+  }
+
+  /// Admin reopens a closed group and tells the owner.
+  static Future<String?> reopen(StudyGroup g) async {
+    final uid = _uid;
+    if (uid == null) return 'You are not signed in.';
+    try {
+      final batch = _db.batch();
+      batch.update(_col.doc(g.id), {
+        'status': GroupStatus.visible,
+        'closedReason': '',
+        'closedAt': null,
+        'closedBy': uid,
+      });
+      NotificationService.addTo(
+        batch,
+        userId: g.ownerId,
+        type: NotificationType.groupReopened,
+        title: '${g.name} was reopened',
+        body: 'An admin reopened your group. Members can use it again.',
+        refId: g.id,
+      );
+      await batch.commit();
+      return null;
+    } on FirebaseException catch (e) {
+      return _error(e, 'Could not reopen the group.');
+    }
+  }
+
+  /// Admin removes a member and tells them.
+  static Future<String?> adminRemoveMember(StudyGroup g, String userId) async {
+    if (userId == g.ownerId) return "The owner can't be removed.";
+    try {
+      final batch = _db.batch();
+      batch.update(_col.doc(g.id), {
+        'memberIds': FieldValue.arrayRemove([userId]),
+      });
+      NotificationService.addTo(
+        batch,
+        userId: userId,
+        type: NotificationType.groupRemoved,
+        title: 'You were removed from ${g.name}',
+        body: 'An admin removed you from this study group.',
+        refId: g.id,
+      );
+      await batch.commit();
       return null;
     } on FirebaseException catch (e) {
       return _error(e, 'Could not remove the member.');

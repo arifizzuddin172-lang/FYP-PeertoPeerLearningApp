@@ -16,7 +16,14 @@ class NotificationType {
   static const groupJoinRequest = 'group_join_request';
   static const groupJoinApproved = 'group_join_approved';
   static const groupJoinDeclined = 'group_join_declined';
+  static const groupClosed = 'group_closed';
+  static const groupReopened = 'group_reopened';
+  static const groupRemoved = 'group_removed';
   static const contentRemoved = 'content_removed';
+  static const contentRestored = 'content_restored';
+
+  /// Shown from the `announcements` collection, not stored per user.
+  static const announcement = 'announcement';
 
   /// Types that open a study group when tapped.
   static bool isGroup(String type) => type.startsWith('group_');

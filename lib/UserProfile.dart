@@ -44,6 +44,10 @@ class UserProfile {
   final String? statusReason;
   final DateTime? createdAt;
 
+  /// When the user last opened their notifications (announcements newer
+  /// than this count as unread).
+  final DateTime? announcementsSeenAt;
+
   const UserProfile({
     required this.uid,
     required this.fullName,
@@ -56,6 +60,7 @@ class UserProfile {
     required this.status,
     this.statusReason,
     this.createdAt,
+    this.announcementsSeenAt,
   });
 
   bool get isAdmin => role == UserRole.admin;
@@ -95,6 +100,8 @@ class UserProfile {
       status: data['status'] as String? ?? AccountStatus.verified,
       statusReason: data['statusReason'] as String?,
       createdAt: (data['createdAt'] as Timestamp?)?.toDate(),
+      announcementsSeenAt: (data['announcementsSeenAt'] as Timestamp?)
+          ?.toDate(),
     );
   }
 

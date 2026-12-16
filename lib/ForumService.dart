@@ -19,6 +19,9 @@ class ForumThread {
   /// Set for threads that belong to a study group (function 15).
   final String? groupId;
   final String status;
+
+  /// Why an admin hid it (empty otherwise).
+  final String moderationReason;
   final DateTime? createdAt;
   final DateTime? lastReplyAt;
 
@@ -33,9 +36,12 @@ class ForumThread {
     required this.participantIds,
     this.groupId,
     required this.status,
+    this.moderationReason = '',
     this.createdAt,
     this.lastReplyAt,
   });
+
+  bool get isHidden => status == 'hidden';
 
   /// Latest activity: the last reply, or when it was posted.
   DateTime get lastActivity => lastReplyAt ?? createdAt ?? DateTime.now();
@@ -53,6 +59,7 @@ class ForumThread {
       participantIds: List<String>.from(d['participantIds'] ?? const []),
       groupId: d['groupId'] as String?,
       status: d['status'] as String? ?? 'visible',
+      moderationReason: d['moderationReason'] as String? ?? '',
       createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
       lastReplyAt: (d['lastReplyAt'] as Timestamp?)?.toDate(),
     );
@@ -236,6 +243,116 @@ class ForumService {
       return null;
     } on FirebaseException catch (e) {
       return e.message ?? 'Could not delete the thread.';
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Admin management (admins read and moderate, but don't post or reply)
+  // ---------------------------------------------------------------------------
+
+  /// Every public thread, hidden ones included. Admins only.
+  static Stream<List<ForumThread>> allThreads() {
+    return _col.snapshots().map((snap) {
+      final list =
+          snap.docs
+              .map(ForumThread.fromDoc)
+              .where((t) => t.groupId == null)
+              .toList()
+            ..sort((a, b) => b.lastActivity.compareTo(a.lastActivity));
+      return list;
+    });
+  }
+
+  static String _adminError(FirebaseException e, String fallback) =>
+      e.code == 'permission-denied'
+      ? 'Permission denied. Only admins can do this, and the latest '
+            'firestore.rules must be published.'
+      : e.message ?? fallback;
+
+  /// Hides ([hide] true) or restores a thread and tells its author why.
+  static Future<String?> setHidden(
+    ForumThread t, {
+    required bool hide,
+    String reason = '',
+  }) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return 'You are not signed in.';
+    try {
+      final batch = _db.batch();
+      batch.update(_col.doc(t.id), {
+        'status': hide ? 'hidden' : 'visible',
+        'moderationReason': hide ? reason.trim() : '',
+        'moderatedAt': FieldValue.serverTimestamp(),
+        'moderatedBy': uid,
+      });
+      NotificationService.addTo(
+        batch,
+        userId: t.authorId,
+        type: hide
+            ? NotificationType.contentRemoved
+            : NotificationType.contentRestored,
+        title: hide
+            ? 'Your thread was hidden by an admin'
+            : 'Your thread is visible again',
+        body: hide ? '"${t.title}"\nReason: ${reason.trim()}' : '"${t.title}"',
+      );
+      await batch.commit();
+      return null;
+    } on FirebaseException catch (e) {
+      return _adminError(e, 'Could not update the thread.');
+    }
+  }
+
+  /// Deletes someone's thread for good and tells them why.
+  static Future<String?> adminDeleteThread(ForumThread t, String reason) async {
+    try {
+      final batch = _db.batch();
+      batch.delete(_col.doc(t.id));
+      NotificationService.addTo(
+        batch,
+        userId: t.authorId,
+        type: NotificationType.contentRemoved,
+        title: 'Your thread was removed by an admin',
+        body: '"${t.title}"\nReason: ${reason.trim()}',
+      );
+      await batch.commit();
+      return null;
+    } on FirebaseException catch (e) {
+      return _adminError(e, 'Could not delete the thread.');
+    }
+  }
+
+  /// Deletes one reply, lowers the thread's reply count, and tells the
+  /// replier why.
+  static Future<String?> adminRemoveReply(
+    ForumThread t,
+    ForumReply r,
+    String reason,
+  ) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return 'You are not signed in.';
+    try {
+      final batch = _db.batch();
+      batch.delete(_col.doc(t.id).collection('replies').doc(r.id));
+      batch.update(_col.doc(t.id), {
+        'replyCount': FieldValue.increment(-1),
+        'moderatedAt': FieldValue.serverTimestamp(),
+        'moderatedBy': uid,
+      });
+      final preview = r.body.length > 80
+          ? '${r.body.substring(0, 80)}…'
+          : r.body;
+      NotificationService.addTo(
+        batch,
+        userId: r.authorId,
+        type: NotificationType.contentRemoved,
+        title: 'Your reply was removed by an admin',
+        body: 'In "${t.title}": "$preview"\nReason: ${reason.trim()}',
+      );
+      await batch.commit();
+      return null;
+    } on FirebaseException catch (e) {
+      return _adminError(e, 'Could not remove the reply.');
     }
   }
 }

@@ -24,7 +24,9 @@ class SkillDetailScreen extends StatelessWidget {
     final me = UserScope.of(context);
 
     final String? blockedReason;
-    if (skill.userId == me.uid) {
+    if (me.isAdmin) {
+      blockedReason = 'Admins can only view posts';
+    } else if (skill.userId == me.uid) {
       blockedReason = 'This is your post';
     } else if (skill.type != 'offering') {
       blockedReason = '${skill.studentName} is looking for help';

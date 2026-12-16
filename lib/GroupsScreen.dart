@@ -32,7 +32,7 @@ String _myName(BuildContext context) {
 // Groups list (Hub → Groups)
 // -----------------------------------------------------------------------------
 
-enum _GroupFilter { all, mine, public, private }
+enum _GroupFilter { all, mine, public, private, closed }
 
 class GroupsTab extends StatefulWidget {
   const GroupsTab({super.key});
@@ -43,7 +43,20 @@ class GroupsTab extends StatefulWidget {
 
 class _GroupsTabState extends State<GroupsTab> {
   final _searchController = TextEditingController();
-  late Stream<List<StudyGroup>> _groups = GroupService.groups();
+  Stream<List<StudyGroup>>? _groups;
+
+  /// Admins see every group, including closed ones, to manage them.
+  bool _admin = false;
+
+  Stream<List<StudyGroup>> _load() =>
+      _admin ? GroupService.allGroups() : GroupService.groups();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _admin = UserScope.of(context).isAdmin;
+    _groups ??= _load();
+  }
 
   String _query = '';
   _GroupFilter _filter = _GroupFilter.all;
@@ -54,7 +67,7 @@ class _GroupsTabState extends State<GroupsTab> {
     super.dispose();
   }
 
-  void _retry() => setState(() => _groups = GroupService.groups());
+  void _retry() => setState(() => _groups = _load());
 
   void _clearFilters() {
     _searchController.clear();
@@ -74,6 +87,8 @@ class _GroupsTabState extends State<GroupsTab> {
           if (g.isPrivate) return false;
         case _GroupFilter.private:
           if (!g.isPrivate) return false;
+        case _GroupFilter.closed:
+          if (!g.isClosed) return false;
         case _GroupFilter.all:
           break;
       }
@@ -91,15 +106,18 @@ class _GroupsTabState extends State<GroupsTab> {
     final text = Theme.of(context).textTheme;
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'fab-groups',
-        onPressed: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const CreateGroupScreen()),
-        ),
-        icon: const Icon(Icons.group_add_outlined),
-        label: const Text('Create group'),
-      ),
+      // Admins oversee groups but can't create or join them.
+      floatingActionButton: _admin
+          ? null
+          : FloatingActionButton.extended(
+              heroTag: 'fab-groups',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const CreateGroupScreen()),
+              ),
+              icon: const Icon(Icons.group_add_outlined),
+              label: const Text('Create group'),
+            ),
       body: StreamBuilder<List<StudyGroup>>(
         stream: _groups,
         builder: (context, snapshot) {
@@ -200,11 +218,12 @@ class _GroupsTabState extends State<GroupsTab> {
                         vertical: 6,
                       ),
                       children: [
-                        for (final (f, label) in const [
+                        for (final (f, label) in [
                           (_GroupFilter.all, 'All groups'),
-                          (_GroupFilter.mine, 'My groups'),
+                          if (!_admin) (_GroupFilter.mine, 'My groups'),
                           (_GroupFilter.public, 'Public'),
                           (_GroupFilter.private, 'Private'),
+                          if (_admin) (_GroupFilter.closed, 'Closed'),
                         ])
                           Padding(
                             padding: const EdgeInsets.only(right: 8),
@@ -320,6 +339,12 @@ class _GroupCard extends StatelessWidget {
                               '${g.memberCount == 1 ? 'member' : 'members'}',
                         ),
                         _Pill(icon: Icons.label_outline, label: g.subject),
+                        if (g.isClosed)
+                          _Pill(
+                            icon: Icons.block_rounded,
+                            label: 'Closed',
+                            danger: true,
+                          ),
                         if (member)
                           _Pill(
                             icon: Icons.check_rounded,
@@ -343,21 +368,31 @@ class _Pill extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool highlight;
+  final bool danger;
 
   const _Pill({
     required this.icon,
     required this.label,
     this.highlight = false,
+    this.danger = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = highlight ? scheme.onPrimary : scheme.onSurfaceVariant;
+    final fg = danger
+        ? scheme.onErrorContainer
+        : highlight
+        ? scheme.onPrimary
+        : scheme.onSurfaceVariant;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: ShapeDecoration(
-        color: highlight ? scheme.primary : scheme.surfaceContainerHighest,
+        color: danger
+            ? scheme.errorContainer
+            : highlight
+            ? scheme.primary
+            : scheme.surfaceContainerHighest,
         shape: const StadiumBorder(),
       ),
       child: Row(
@@ -642,6 +677,26 @@ class _GroupScreenState extends State<GroupScreen> {
     );
   }
 
+  Future<void> _close(StudyGroup g) async {
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (_) => _CloseDialog(groupName: g.name),
+    );
+    if (reason == null || !mounted) return;
+    await _run(() => GroupService.close(g, reason), '${g.name} was closed');
+  }
+
+  Future<void> _reopen(StudyGroup g) async {
+    if (!await _confirm(
+      'Reopen this group?',
+      'Students will see "${g.name}" again and members can post.',
+      'Reopen',
+    )) {
+      return;
+    }
+    await _run(() => GroupService.reopen(g), '${g.name} was reopened');
+  }
+
   Future<void> _delete(StudyGroup g) async {
     if (!await _confirm(
       'Delete this group?',
@@ -697,14 +752,30 @@ class _GroupScreenState extends State<GroupScreen> {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final me = UserScope.of(context);
-    final owner = g.ownerId == me.uid;
-    final member = g.isMember(me.uid);
+    // Admins manage groups but never take part, even in ones they joined
+    // before becoming admin.
+    final admin = me.isAdmin;
+    final owner = !admin && g.ownerId == me.uid;
+    final member = !admin && g.isMember(me.uid);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Study group'),
+        title: Text(admin ? 'Manage group' : 'Study group'),
         actions: [
-          if (owner)
+          if (admin)
+            g.isClosed
+                ? TextButton.icon(
+                    onPressed: _busy ? null : () => _reopen(g),
+                    icon: const Icon(Icons.lock_open_rounded),
+                    label: const Text('Reopen'),
+                  )
+                : TextButton.icon(
+                    onPressed: _busy ? null : () => _close(g),
+                    style: TextButton.styleFrom(foregroundColor: scheme.error),
+                    icon: const Icon(Icons.block_rounded),
+                    label: const Text('Close group'),
+                  )
+          else if (owner)
             IconButton(
               tooltip: 'Delete group',
               icon: const Icon(Icons.delete_outline),
@@ -794,8 +865,29 @@ class _GroupScreenState extends State<GroupScreen> {
           ),
           const SizedBox(height: 16),
 
-          // Join / request button for non-members.
-          if (!member)
+          if (g.isClosed) ...[
+            _Notice(
+              icon: Icons.block_rounded,
+              danger: true,
+              text: g.closedReason.isEmpty
+                  ? 'This group was closed by an admin.'
+                  : 'This group was closed by an admin: ${g.closedReason}',
+            ),
+            const SizedBox(height: 16),
+          ],
+
+          if (admin) ...[
+            const _Notice(
+              icon: Icons.admin_panel_settings_outlined,
+              text:
+                  'Admin view. You can read the discussion, remove members or '
+                  "messages, and close the group, but you can't join it.",
+            ),
+            const SizedBox(height: 16),
+          ],
+
+          // Join / request button for students who aren't members.
+          if (!member && !admin && !g.isClosed)
             _JoinSection(
               group: g,
               busy: _busy,
@@ -804,13 +896,17 @@ class _GroupScreenState extends State<GroupScreen> {
             ),
 
           // Owner: pending requests.
-          if (owner && g.isPrivate) _RequestsSection(group: g),
+          if (owner && g.isPrivate && !g.isClosed) _RequestsSection(group: g),
 
-          _MembersSection(group: g, isOwner: owner),
+          _MembersSection(group: g, isOwner: owner, isAdmin: admin),
           const SizedBox(height: 24),
 
-          if (member)
-            _DiscussionSection(group: g)
+          if (member || admin)
+            _DiscussionSection(
+              group: g,
+              readOnly: admin || g.isClosed,
+              canModerate: admin,
+            )
           else
             Container(
               padding: const EdgeInsets.all(20),
@@ -1074,8 +1170,13 @@ class _RequestsSectionState extends State<_RequestsSection> {
 class _MembersSection extends StatefulWidget {
   final StudyGroup group;
   final bool isOwner;
+  final bool isAdmin;
 
-  const _MembersSection({required this.group, required this.isOwner});
+  const _MembersSection({
+    required this.group,
+    required this.isOwner,
+    this.isAdmin = false,
+  });
 
   @override
   State<_MembersSection> createState() => _MembersSectionState();
@@ -1117,7 +1218,9 @@ class _MembersSectionState extends State<_MembersSection> {
       ),
     );
     if (ok != true || !mounted) return;
-    final error = await GroupService.removeMember(widget.group, userId);
+    final error = widget.isAdmin
+        ? await GroupService.adminRemoveMember(widget.group, userId)
+        : await GroupService.removeMember(widget.group, userId);
     if (!mounted) return;
     _snack(context, error ?? '$name was removed', error: error != null);
   }
@@ -1179,7 +1282,7 @@ class _MembersSectionState extends State<_MembersSection> {
       subtitle: id == g.ownerId ? 'Owner' : 'Member',
       onTap: () => openProfile(context, id),
     );
-    if (!widget.isOwner || id == g.ownerId) return tile;
+    if (!(widget.isOwner || widget.isAdmin) || id == g.ownerId) return tile;
     return Stack(
       children: [
         tile,
@@ -1203,7 +1306,18 @@ class _MembersSectionState extends State<_MembersSection> {
 /// Members-only message board.
 class _DiscussionSection extends StatefulWidget {
   final StudyGroup group;
-  const _DiscussionSection({required this.group});
+
+  /// No message box (admins, and closed groups).
+  final bool readOnly;
+
+  /// Admins can delete any message.
+  final bool canModerate;
+
+  const _DiscussionSection({
+    required this.group,
+    this.readOnly = false,
+    this.canModerate = false,
+  });
 
   @override
   State<_DiscussionSection> createState() => _DiscussionSectionState();
@@ -1278,7 +1392,10 @@ class _DiscussionSectionState extends State<_DiscussionSection> {
                   child: _PostBubble(
                     post: p,
                     mine: p.authorId == uid,
-                    canDelete: p.authorId == uid || g.ownerId == uid,
+                    canDelete:
+                        widget.canModerate ||
+                        (!widget.readOnly &&
+                            (p.authorId == uid || g.ownerId == uid)),
                     onDelete: () async {
                       final error = await GroupService.deletePost(g, p);
                       if (context.mounted && error != null) {
@@ -1288,32 +1405,35 @@ class _DiscussionSectionState extends State<_DiscussionSection> {
                   ),
                 ),
             const SizedBox(height: 12),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _controller,
-                    minLines: 1,
-                    maxLines: 5,
-                    maxLength: GroupService.maxPost,
-                    enabled: !_sending,
-                    textCapitalization: TextCapitalization.sentences,
-                    decoration: const InputDecoration(
-                      hintText: 'Message the group',
-                      counterText: '',
+            if (!widget.readOnly)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _controller,
+                      minLines: 1,
+                      maxLines: 5,
+                      maxLength: GroupService.maxPost,
+                      enabled: !_sending,
+                      textCapitalization: TextCapitalization.sentences,
+                      decoration: const InputDecoration(
+                        hintText: 'Message the group',
+                        counterText: '',
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                IconButton.filled(
-                  tooltip: 'Send',
-                  style: IconButton.styleFrom(minimumSize: const Size(56, 56)),
-                  onPressed: _sending ? null : _send,
-                  icon: const Icon(Icons.send_rounded),
-                ),
-              ],
-            ),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    tooltip: 'Send',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(56, 56),
+                    ),
+                    onPressed: _sending ? null : _send,
+                    icon: const Icon(Icons.send_rounded),
+                  ),
+                ],
+              ),
           ],
         );
       },
@@ -1429,6 +1549,117 @@ class _RequestDialogState extends State<_RequestDialog> {
         FilledButton(
           onPressed: () => Navigator.pop(context, _controller.text),
           child: const Text('Send request'),
+        ),
+      ],
+    );
+  }
+}
+
+/// An info strip on the group page (admin view, closed group).
+class _Notice extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final bool danger;
+
+  const _Notice({required this.icon, required this.text, this.danger = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = danger ? scheme.errorContainer : scheme.secondaryContainer;
+    final fg = danger ? scheme.onErrorContainer : scheme.onSecondaryContainer;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(AppTheme.cornerExtraLarge),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: fg),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              text,
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium!.copyWith(color: fg),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Admin: asks why a group is being closed. Returns the reason, or null.
+class _CloseDialog extends StatefulWidget {
+  final String groupName;
+  const _CloseDialog({required this.groupName});
+
+  @override
+  State<_CloseDialog> createState() => _CloseDialogState();
+}
+
+class _CloseDialogState extends State<_CloseDialog> {
+  final _controller = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      icon: const Icon(Icons.block_rounded),
+      title: const Text('Close this group?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '"${widget.groupName}" will be hidden from students. Nobody can '
+            'join or post, and every member is notified with your reason.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            maxLength: 300,
+            maxLines: 3,
+            minLines: 1,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(
+              labelText: 'Reason',
+              hintText: 'e.g. Inappropriate content',
+              errorText: _error,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed: () {
+            final reason = _controller.text.trim();
+            if (reason.length < 3) {
+              setState(() => _error = 'Give a short reason.');
+              return;
+            }
+            Navigator.pop(context, reason);
+          },
+          child: const Text('Close group'),
         ),
       ],
     );

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:fyp1/AppTheme.dart';
+import 'package:fyp1/AdminTools.dart';
 import 'package:fyp1/CategoryChip.dart';
 import 'package:fyp1/Expressive.dart';
 import 'package:fyp1/ForumService.dart';
@@ -24,7 +25,20 @@ class _ForumTabState extends State<ForumTab> {
   static const _all = 'All';
 
   final _searchController = TextEditingController();
-  late Stream<List<ForumThread>> _threads = ForumService.threads();
+  Stream<List<ForumThread>>? _threads;
+  bool _admin = false;
+  bool _hiddenOnly = false;
+
+  // Admins see every thread, hidden ones included, so they can manage them.
+  Stream<List<ForumThread>> _load() =>
+      _admin ? ForumService.allThreads() : ForumService.threads();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _admin = UserScope.of(context).isAdmin;
+    _threads ??= _load();
+  }
 
   String _query = '';
   String _subject = _all;
@@ -35,19 +49,21 @@ class _ForumTabState extends State<ForumTab> {
     super.dispose();
   }
 
-  void _retry() => setState(() => _threads = ForumService.threads());
+  void _retry() => setState(() => _threads = _load());
 
   void _clearFilters() {
     _searchController.clear();
     setState(() {
       _query = '';
       _subject = _all;
+      _hiddenOnly = false;
     });
   }
 
   List<ForumThread> _filter(List<ForumThread> items) {
     final q = _query.trim().toLowerCase();
     return items.where((t) {
+      if (_hiddenOnly && !t.isHidden) return false;
       if (_subject != _all && t.subject != _subject) return false;
       if (q.isEmpty) return true;
       return t.title.toLowerCase().contains(q) ||
@@ -62,15 +78,18 @@ class _ForumTabState extends State<ForumTab> {
     final text = Theme.of(context).textTheme;
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'fab-forum',
-        onPressed: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const NewThreadScreen()),
-        ),
-        icon: const Icon(Icons.add_comment_outlined),
-        label: const Text('New thread'),
-      ),
+      // Admins read and moderate; they don't start threads.
+      floatingActionButton: _admin
+          ? null
+          : FloatingActionButton.extended(
+              heroTag: 'fab-forum',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const NewThreadScreen()),
+              ),
+              icon: const Icon(Icons.add_comment_outlined),
+              label: const Text('New thread'),
+            ),
       body: StreamBuilder<List<ForumThread>>(
         stream: _threads,
         builder: (context, snapshot) {
@@ -170,6 +189,16 @@ class _ForumTabState extends State<ForumTab> {
                         vertical: 6,
                       ),
                       children: [
+                        if (_admin)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: CategoryChip(
+                              label: 'Hidden',
+                              isSelected: _hiddenOnly,
+                              onTap: () =>
+                                  setState(() => _hiddenOnly = !_hiddenOnly),
+                            ),
+                          ),
                         for (final s in [_all, ...materialSubjects])
                           Padding(
                             padding: const EdgeInsets.only(right: 8),
@@ -286,6 +315,10 @@ class _ThreadCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (t.isHidden) ...[
+                    const SizedBox(width: 8),
+                    const HiddenTag(),
+                  ],
                   const Spacer(),
                   Icon(
                     Icons.chat_bubble_outline_rounded,
@@ -369,6 +402,26 @@ class _NewThreadScreenState extends State<NewThreadScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+
+    if (UserScope.of(context).isAdmin) {
+      return const Scaffold(
+        body: CustomScrollView(
+          slivers: [
+            SliverAppBar.large(title: Text('New thread')),
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: StateMessage(
+                icon: Icons.admin_panel_settings_outlined,
+                title: 'Admins can only manage the forum',
+                message:
+                    'You can read every discussion, and hide or remove '
+                    'inappropriate ones, but not post.',
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     if (!UserScope.of(context).canContribute) {
       return const Scaffold(
@@ -579,6 +632,68 @@ class _ThreadScreenState extends State<ThreadScreen> {
     if (error == null) Navigator.pop(context);
   }
 
+  // --- Admin moderation ------------------------------------------------------
+
+  Future<void> _hide(ForumThread t) async {
+    final reason = await askAdminReason(
+      context,
+      icon: Icons.visibility_off_outlined,
+      title: 'Hide this thread?',
+      message:
+          'Students will no longer see it. ${t.authorName} is notified '
+          'with your reason. You can restore it later.',
+      action: 'Hide',
+    );
+    if (reason == null || !mounted) return;
+    final error = await ForumService.setHidden(t, hide: true, reason: reason);
+    if (!mounted) return;
+    _show(error ?? 'Thread hidden', error: error != null);
+  }
+
+  Future<void> _restore(ForumThread t) async {
+    final ok = await confirmAdmin(
+      context,
+      title: 'Restore this thread?',
+      message: 'It will be visible to every student again.',
+      action: 'Restore',
+    );
+    if (!ok || !mounted) return;
+    final error = await ForumService.setHidden(t, hide: false);
+    if (!mounted) return;
+    _show(error ?? 'Thread restored', error: error != null);
+  }
+
+  Future<void> _adminDelete(ForumThread t) async {
+    final reason = await askAdminReason(
+      context,
+      icon: Icons.delete_outline,
+      title: 'Delete this thread?',
+      message:
+          'The thread is removed for good. ${t.authorName} is notified '
+          'with your reason.',
+      action: 'Delete',
+    );
+    if (reason == null || !mounted) return;
+    final error = await ForumService.adminDeleteThread(t, reason);
+    if (!mounted) return;
+    _show(error ?? 'Thread deleted', error: error != null);
+    if (error == null) Navigator.pop(context);
+  }
+
+  Future<void> _removeReply(ForumThread t, ForumReply r) async {
+    final reason = await askAdminReason(
+      context,
+      icon: Icons.delete_outline,
+      title: 'Remove this reply?',
+      message: '${r.authorName} is notified with your reason.',
+      action: 'Remove',
+    );
+    if (reason == null || !mounted) return;
+    final error = await ForumService.adminRemoveReply(t, r, reason);
+    if (!mounted) return;
+    _show(error ?? 'Reply removed', error: error != null);
+  }
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<ForumThread?>(
@@ -621,12 +736,33 @@ class _ThreadScreenState extends State<ThreadScreen> {
     final text = Theme.of(context).textTheme;
     final me = UserScope.of(context);
     final mine = t.authorId == me.uid;
+    final admin = me.isAdmin;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Discussion'),
+        title: Text(admin ? 'Manage discussion' : 'Discussion'),
         actions: [
-          if (mine)
+          if (admin) ...[
+            if (t.isHidden)
+              TextButton.icon(
+                onPressed: () => _restore(t),
+                icon: const Icon(Icons.visibility_outlined),
+                label: const Text('Restore'),
+              )
+            else
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: scheme.error),
+                onPressed: () => _hide(t),
+                icon: const Icon(Icons.visibility_off_outlined),
+                label: const Text('Hide'),
+              ),
+            IconButton(
+              tooltip: 'Delete thread',
+              color: scheme.error,
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () => _adminDelete(t),
+            ),
+          ] else if (mine)
             IconButton(
               tooltip: 'Delete thread',
               icon: const Icon(Icons.delete_outline),
@@ -652,6 +788,26 @@ class _ThreadScreenState extends State<ThreadScreen> {
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
+              if (t.isHidden) ...[
+                AdminNotice(
+                  icon: Icons.visibility_off_rounded,
+                  danger: true,
+                  text: [
+                    'Hidden by an admin. Students can\'t see this thread.',
+                    if (t.moderationReason.isNotEmpty)
+                      'Reason: ${t.moderationReason}',
+                  ].join('\n'),
+                ),
+                const SizedBox(height: 12),
+              ] else if (admin) ...[
+                const AdminNotice(
+                  icon: Icons.admin_panel_settings_outlined,
+                  text:
+                      'Admin view: you can hide or delete this thread and '
+                      'remove replies, but not reply.',
+                ),
+                const SizedBox(height: 12),
+              ],
               // The original post.
               Container(
                 padding: const EdgeInsets.all(24),
@@ -743,6 +899,7 @@ class _ThreadScreenState extends State<ThreadScreen> {
                       threadTitle: t.title,
                       mine: r.authorId == me.uid,
                       byAuthor: r.authorId == t.authorId,
+                      onRemove: admin ? () => _removeReply(t, r) : null,
                     ),
                   ),
             ],
@@ -756,7 +913,17 @@ class _ThreadScreenState extends State<ThreadScreen> {
         ),
         child: SafeArea(
           minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: me.canContribute
+          child: admin || t.isHidden
+              ? Text(
+                  admin
+                      ? "Admins read discussions but don't reply."
+                      : 'This thread was hidden by an admin, so replies are closed.',
+                  textAlign: TextAlign.center,
+                  style: text.bodyMedium!.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                )
+              : me.canContribute
               ? Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
@@ -813,7 +980,11 @@ class _ReplyBubble extends StatelessWidget {
   final String threadId;
   final String threadTitle;
 
+  /// Set for admins: removes the reply.
+  final VoidCallback? onRemove;
+
   const _ReplyBubble({
+    this.onRemove,
     required this.reply,
     required this.threadId,
     required this.threadTitle,
@@ -864,17 +1035,25 @@ class _ReplyBubble extends StatelessWidget {
               ],
             ),
           ),
-          // Report someone else's reply (hidden on your own).
-          ReportButton(
-            type: ReportType.reply,
-            contentId: reply.id,
-            parentId: threadId,
-            title: 'Reply in "$threadTitle"',
-            preview: reply.body,
-            ownerId: reply.authorId,
-            ownerName: reply.authorName,
-            compact: true,
-          ),
+          // Admins remove a reply; students report someone else's.
+          if (onRemove != null)
+            IconButton(
+              tooltip: 'Remove reply',
+              color: scheme.error,
+              icon: const Icon(Icons.delete_outline),
+              onPressed: onRemove,
+            )
+          else
+            ReportButton(
+              type: ReportType.reply,
+              contentId: reply.id,
+              parentId: threadId,
+              title: 'Reply in "$threadTitle"',
+              preview: reply.body,
+              ownerId: reply.authorId,
+              ownerName: reply.authorName,
+              compact: true,
+            ),
         ],
       ),
     );

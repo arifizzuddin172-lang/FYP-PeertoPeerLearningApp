@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:fyp1/AnnouncementsScreen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:image_picker/image_picker.dart';
@@ -404,6 +405,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         const SizedBox(height: 8),
                         const _ModerationEntry(),
                         const SizedBox(height: 8),
+                        const _AnnouncementsEntry(),
+                        const SizedBox(height: 8),
                       ],
 
                       // Stats — three tonal tiles
@@ -432,80 +435,85 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ],
                       ),
 
-                      const SizedBox(height: 8),
-                      const _AvailabilityEntry(),
+                      // Admins don't teach or learn, so the student-only
+                      // sections (availability, skills, ratings, goals) are
+                      // left out of their profile.
+                      if (!me.isAdmin) ...[
+                        const SizedBox(height: 8),
+                        const _AvailabilityEntry(),
 
-                      const SizedBox(height: 32),
+                        const SizedBox(height: 32),
 
-                      // Skills offered
-                      SectionHeader(
-                        title: 'Skills I offer',
-                        icon: Icons.auto_awesome,
-                        container: typeColors.offeringContainer,
-                        onContainer: typeColors.onOfferingContainer,
-                      ),
-                      const SizedBox(height: 12),
-                      if (skillsOffered.isEmpty)
-                        _EmptySkills(
-                          message:
-                              'Add the skills you can teach other students.',
-                          onTap: _openEditor,
-                        )
-                      else
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: skillsOffered
-                              .map(
-                                (skill) => _SkillBadge(
-                                  label: skill,
-                                  background: typeColors.offeringContainer,
-                                  foreground: typeColors.onOfferingContainer,
-                                ),
-                              )
-                              .toList(),
+                        // Skills offered
+                        SectionHeader(
+                          title: 'Skills I offer',
+                          icon: Icons.auto_awesome,
+                          container: typeColors.offeringContainer,
+                          onContainer: typeColors.onOfferingContainer,
                         ),
+                        const SizedBox(height: 12),
+                        if (skillsOffered.isEmpty)
+                          _EmptySkills(
+                            message:
+                                'Add the skills you can teach other students.',
+                            onTap: _openEditor,
+                          )
+                        else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: skillsOffered
+                                .map(
+                                  (skill) => _SkillBadge(
+                                    label: skill,
+                                    background: typeColors.offeringContainer,
+                                    foreground: typeColors.onOfferingContainer,
+                                  ),
+                                )
+                                .toList(),
+                          ),
 
-                      const SizedBox(height: 28),
+                        const SizedBox(height: 28),
 
-                      // Skills seeking
-                      SectionHeader(
-                        title: "Skills I'm seeking",
-                        icon: Icons.search,
-                        container: typeColors.seekingContainer,
-                        onContainer: typeColors.onSeekingContainer,
-                      ),
-                      const SizedBox(height: 12),
-                      if (skillsSeeking.isEmpty)
-                        _EmptySkills(
-                          message: 'Add the skills you want to learn.',
-                          onTap: _openEditor,
-                        )
-                      else
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: skillsSeeking
-                              .map(
-                                (skill) => _SkillBadge(
-                                  label: skill,
-                                  background: typeColors.seekingContainer,
-                                  foreground: typeColors.onSeekingContainer,
-                                ),
-                              )
-                              .toList(),
+                        // Skills seeking
+                        SectionHeader(
+                          title: "Skills I'm seeking",
+                          icon: Icons.search,
+                          container: typeColors.seekingContainer,
+                          onContainer: typeColors.onSeekingContainer,
                         ),
+                        const SizedBox(height: 12),
+                        if (skillsSeeking.isEmpty)
+                          _EmptySkills(
+                            message: 'Add the skills you want to learn.',
+                            onTap: _openEditor,
+                          )
+                        else
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: skillsSeeking
+                                .map(
+                                  (skill) => _SkillBadge(
+                                    label: skill,
+                                    background: typeColors.seekingContainer,
+                                    foreground: typeColors.onSeekingContainer,
+                                  ),
+                                )
+                                .toList(),
+                          ),
 
-                      const SizedBox(height: 32),
+                        const SizedBox(height: 32),
 
-                      // Ratings & reviews received as a mentor.
-                      RatingsSection(userId: uid),
+                        // Ratings & reviews received as a mentor.
+                        RatingsSection(userId: uid),
 
-                      const SizedBox(height: 32),
+                        const SizedBox(height: 32),
 
-                      // Learning goals (function 16). Replaces the old, made-up
-                      // "Recent activity" list.
-                      const _GoalsSection(),
+                        // Learning goals (function 16). Replaces the old, made-up
+                        // "Recent activity" list.
+                        const _GoalsSection(),
+                      ],
 
                       const SizedBox(height: 24),
                       OutlinedButton.icon(
@@ -991,6 +999,65 @@ class _GoalsSectionState extends State<_GoalsSection> {
           ],
         );
       },
+    );
+  }
+}
+
+/// Admin-only card that opens Announcements.
+class _AnnouncementsEntry extends StatelessWidget {
+  const _AnnouncementsEntry();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Material(
+      color: scheme.tertiaryContainer,
+      borderRadius: BorderRadius.circular(AppTheme.cornerExtraLarge),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const AnnouncementsScreen()),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Row(
+            children: [
+              ShapeBox(
+                shape: ExpressiveShapes.clover,
+                color: scheme.tertiary,
+                size: 48,
+                child: Icon(Icons.campaign_outlined, color: scheme.onTertiary),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Announcements',
+                      style: text.titleMedium!.copyWith(
+                        color: scheme.onTertiaryContainer,
+                      ),
+                    ),
+                    Text(
+                      'Send a message to every user',
+                      style: text.bodyMedium!.copyWith(
+                        color: scheme.onTertiaryContainer,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: scheme.onTertiaryContainer,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

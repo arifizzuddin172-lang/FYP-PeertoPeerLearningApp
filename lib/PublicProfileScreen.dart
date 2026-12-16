@@ -253,91 +253,94 @@ class _PublicProfileScreenState extends State<PublicProfileScreen> {
             ),
           ),
 
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              _Stat(
-                value: '$sessions',
-                label: sessions == 1 ? 'Session taught' : 'Sessions taught',
-                bg: scheme.secondaryContainer,
-                fg: scheme.onSecondaryContainer,
+          // Admins don't teach or learn: no stats, skills or reviews.
+          if (!isAdmin) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _Stat(
+                  value: '$sessions',
+                  label: sessions == 1 ? 'Session taught' : 'Sessions taught',
+                  bg: scheme.secondaryContainer,
+                  fg: scheme.onSecondaryContainer,
+                ),
+                const SizedBox(width: 8),
+                _Stat(
+                  value: ratingCount == 0
+                      ? '–'
+                      : (ratingSum / ratingCount).toStringAsFixed(1),
+                  label: 'Rating',
+                  bg: scheme.tertiaryContainer,
+                  fg: scheme.onTertiaryContainer,
+                ),
+                const SizedBox(width: 8),
+                _Stat(
+                  value: '$ratingCount',
+                  label: ratingCount == 1 ? 'Review' : 'Reviews',
+                  bg: scheme.surfaceContainerHighest,
+                  fg: scheme.onSurface,
+                ),
+              ],
+            ),
+
+            if (offered.isNotEmpty) ...[
+              const SizedBox(height: 28),
+              SectionHeader(
+                title: 'Skills offered',
+                icon: Icons.auto_awesome,
+                container: typeColors.offeringContainer,
+                onContainer: typeColors.onOfferingContainer,
               ),
-              const SizedBox(width: 8),
-              _Stat(
-                value: ratingCount == 0
-                    ? '–'
-                    : (ratingSum / ratingCount).toStringAsFixed(1),
-                label: 'Rating',
-                bg: scheme.tertiaryContainer,
-                fg: scheme.onTertiaryContainer,
-              ),
-              const SizedBox(width: 8),
-              _Stat(
-                value: '$ratingCount',
-                label: ratingCount == 1 ? 'Review' : 'Reviews',
-                bg: scheme.surfaceContainerHighest,
-                fg: scheme.onSurface,
+              const SizedBox(height: 12),
+              _Badges(
+                items: offered,
+                bg: typeColors.offeringContainer,
+                fg: typeColors.onOfferingContainer,
               ),
             ],
-          ),
+            if (seeking.isNotEmpty) ...[
+              const SizedBox(height: 28),
+              SectionHeader(
+                title: 'Wants to learn',
+                icon: Icons.search,
+                container: typeColors.seekingContainer,
+                onContainer: typeColors.onSeekingContainer,
+              ),
+              const SizedBox(height: 12),
+              _Badges(
+                items: seeking,
+                bg: typeColors.seekingContainer,
+                fg: typeColors.onSeekingContainer,
+              ),
+            ],
 
-          if (offered.isNotEmpty) ...[
-            const SizedBox(height: 28),
-            SectionHeader(
-              title: 'Skills offered',
-              icon: Icons.auto_awesome,
-              container: typeColors.offeringContainer,
-              onContainer: typeColors.onOfferingContainer,
-            ),
-            const SizedBox(height: 12),
-            _Badges(
-              items: offered,
-              bg: typeColors.offeringContainer,
-              fg: typeColors.onOfferingContainer,
-            ),
-          ],
-          if (seeking.isNotEmpty) ...[
-            const SizedBox(height: 28),
-            SectionHeader(
-              title: 'Wants to learn',
-              icon: Icons.search,
-              container: typeColors.seekingContainer,
-              onContainer: typeColors.onSeekingContainer,
-            ),
-            const SizedBox(height: 12),
-            _Badges(
-              items: seeking,
-              bg: typeColors.seekingContainer,
-              fg: typeColors.onSeekingContainer,
-            ),
-          ],
-
-          // Their posts on Explore.
-          StreamBuilder<List<SkillModel>>(
-            stream: _skills,
-            builder: (context, snapshot) {
-              final posts = snapshot.data ?? const <SkillModel>[];
-              if (posts.isEmpty) return const SizedBox.shrink();
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SizedBox(height: 28),
-                  SectionHeader(
-                    title: 'Skill posts (${posts.length})',
-                    icon: Icons.explore_outlined,
-                  ),
-                  const SizedBox(height: 12),
-                  for (final p in posts) ...[
-                    SkillCard(skill: p),
+            // Their posts on Explore.
+            StreamBuilder<List<SkillModel>>(
+              stream: _skills,
+              builder: (context, snapshot) {
+                final posts = snapshot.data ?? const <SkillModel>[];
+                if (posts.isEmpty) return const SizedBox.shrink();
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SizedBox(height: 28),
+                    SectionHeader(
+                      title: 'Skill posts (${posts.length})',
+                      icon: Icons.explore_outlined,
+                    ),
                     const SizedBox(height: 12),
+                    for (final p in posts) ...[
+                      SkillCard(skill: p),
+                      const SizedBox(height: 12),
+                    ],
                   ],
-                ],
-              );
-            },
-          ),
+                );
+              },
+            ),
 
-          const SizedBox(height: 16),
-          RatingsSection(userId: widget.userId),
+            const SizedBox(height: 16),
+            RatingsSection(userId: widget.userId),
+          ],
         ],
       ),
     );

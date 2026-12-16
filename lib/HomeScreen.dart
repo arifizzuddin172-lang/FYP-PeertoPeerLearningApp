@@ -133,15 +133,17 @@ class _HomeScreenState extends State<HomeScreen> {
       value: overlay,
       child: Scaffold(
         // Post Skill moved here from the bottom bar (now Explore, Sessions,
-        // Hub, Profile).
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const PostSkillScreen()),
-          ),
-          icon: const Icon(Icons.add_rounded),
-          label: const Text('Post skill'),
-        ),
+        // Hub, Profile). Admins can only view skills, not post them.
+        floatingActionButton: UserScope.of(context).isAdmin
+            ? null
+            : FloatingActionButton.extended(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const PostSkillScreen()),
+                ),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Post skill'),
+              ),
         body: Column(
           children: [
             // Same colour as the header, so the status bar blends in

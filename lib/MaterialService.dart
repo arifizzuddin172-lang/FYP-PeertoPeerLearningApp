@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart' show IconData, Icons;
+import 'package:fyp1/NotificationService.dart';
 
 /// Kinds of learning material.
 ///
@@ -57,6 +58,9 @@ class LearningMaterial {
   /// For written notes.
   final String body;
   final String status;
+
+  /// Why an admin hid it (empty otherwise).
+  final String moderationReason;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -71,11 +75,13 @@ class LearningMaterial {
     required this.url,
     required this.body,
     required this.status,
+    this.moderationReason = '',
     this.createdAt,
     this.updatedAt,
   });
 
   bool get isLink => MaterialKind.isLink(kind);
+  bool get isHidden => status == MaterialStatus.hidden;
 
   factory LearningMaterial.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? const {};
@@ -90,6 +96,7 @@ class LearningMaterial {
       url: d['url'] as String? ?? '',
       body: d['body'] as String? ?? '',
       status: d['status'] as String? ?? MaterialStatus.visible,
+      moderationReason: d['moderationReason'] as String? ?? '',
       createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
       updatedAt: (d['updatedAt'] as Timestamp?)?.toDate(),
     );
@@ -210,4 +217,80 @@ class MaterialService {
       return e.message ?? 'Could not delete the material.';
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // Admin management (admins view and moderate, but don't share materials)
+  // ---------------------------------------------------------------------------
+
+  /// Every material, hidden ones included, newest first. Admins only.
+  static Stream<List<LearningMaterial>> all() {
+    return _col.snapshots().map((snap) {
+      final list = snap.docs.map(LearningMaterial.fromDoc).toList()
+        ..sort(
+          (a, b) => (b.createdAt ?? DateTime.now()).compareTo(
+            a.createdAt ?? DateTime.now(),
+          ),
+        );
+      return list;
+    });
+  }
+
+  /// Hides ([hide] true) or restores a material and tells its owner why.
+  static Future<String?> setHidden(
+    LearningMaterial m, {
+    required bool hide,
+    String reason = '',
+  }) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return 'You are not signed in.';
+    try {
+      final batch = FirebaseFirestore.instance.batch();
+      batch.update(_col.doc(m.id), {
+        'status': hide ? MaterialStatus.hidden : MaterialStatus.visible,
+        'moderationReason': hide ? reason.trim() : '',
+        'moderatedAt': FieldValue.serverTimestamp(),
+        'moderatedBy': uid,
+      });
+      NotificationService.addTo(
+        batch,
+        userId: m.ownerId,
+        type: hide
+            ? NotificationType.contentRemoved
+            : NotificationType.contentRestored,
+        title: hide
+            ? 'Your material was hidden by an admin'
+            : 'Your material is visible again',
+        body: hide ? '"${m.title}"\nReason: ${reason.trim()}' : '"${m.title}"',
+      );
+      await batch.commit();
+      return null;
+    } on FirebaseException catch (e) {
+      return _adminError(e, 'Could not update the material.');
+    }
+  }
+
+  /// Deletes someone's material for good and tells them why.
+  static Future<String?> adminDelete(LearningMaterial m, String reason) async {
+    try {
+      final batch = FirebaseFirestore.instance.batch();
+      batch.delete(_col.doc(m.id));
+      NotificationService.addTo(
+        batch,
+        userId: m.ownerId,
+        type: NotificationType.contentRemoved,
+        title: 'Your material was removed by an admin',
+        body: '"${m.title}"\nReason: ${reason.trim()}',
+      );
+      await batch.commit();
+      return null;
+    } on FirebaseException catch (e) {
+      return _adminError(e, 'Could not delete the material.');
+    }
+  }
+
+  static String _adminError(FirebaseException e, String fallback) =>
+      e.code == 'permission-denied'
+      ? 'Permission denied. Only admins can do this, and the latest '
+            'firestore.rules must be published.'
+      : e.message ?? fallback;
 }

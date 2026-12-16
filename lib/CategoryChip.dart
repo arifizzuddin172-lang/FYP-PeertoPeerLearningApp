@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:fyp1/AppTheme.dart';
+import 'package:fyp1/Expressive.dart';
 
+/// Expressive filter chip: morphs from a rounded rectangle to a full pill
+/// with a springy motion when selected.
 class CategoryChip extends StatelessWidget {
   final String label;
   final bool isSelected;
@@ -15,33 +17,57 @@ class CategoryChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
+    final scheme = Theme.of(context).colorScheme;
+    final radius = BorderRadius.circular(isSelected ? 20 : 12);
+
+    return Semantics(
+      selected: isSelected,
+      button: true,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        duration: Motion.spatialFastDuration,
+        curve: Motion.spatialFast,
         decoration: BoxDecoration(
-          color: isSelected ? AppTheme.primaryColor : Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: isSelected ? AppTheme.primaryColor : Colors.grey.shade200,
-          ),
-          boxShadow: isSelected
-              ? [
-            BoxShadow(
-              color: AppTheme.primaryColor.withOpacity(0.3),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ]
-              : [],
+          color: isSelected ? scheme.primary : scheme.surfaceContainerHigh,
+          borderRadius: radius,
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: isSelected ? Colors.white : AppTheme.textLight,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: radius,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedSize(
+                    duration: Motion.spatialFastDuration,
+                    curve: Motion.spatialFast,
+                    child: isSelected
+                        ? Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Icon(
+                              Icons.check_rounded,
+                              size: 18,
+                              color: scheme.onPrimary,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  Text(
+                    label,
+                    style: Theme.of(context).textTheme.labelLarge!.copyWith(
+                      fontWeight: isSelected
+                          ? FontWeight.w800
+                          : FontWeight.w600,
+                      color: isSelected
+                          ? scheme.onPrimary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
